@@ -17,6 +17,7 @@ const TOOLS = [
     { id: 'qr',        icon: '🔳', nama: 'QR Code',       desk: 'QR untuk tautan, WiFi, WhatsApp',    kata: 'qr barcode kode scan wifi whatsapp tautan link email telepon', butuh: 'qrBuat', file: 'advanced-qr.js' },
     { id: 'timer',     icon: '⏱️', nama: 'Timer',         desk: 'Hitung mundur dan Pomodoro',         kata: 'countdown pomodoro fokus istirahat stopwatch' },
     { id: 'tagihan',   icon: '🧾', nama: 'Bagi Tagihan',  desk: 'Patungan dengan pajak & service',    kata: 'split bill patungan pajak service restoran' },
+    { id: 'keuangan',  icon: '🏦', nama: 'Keuangan',      desk: 'Cicilan, bunga majemuk, target tabungan', kata: 'kpr cicilan pinjaman kredit bunga flat anuitas tabungan investasi deposito target' },
     { id: 'basis',     icon: '🔢', nama: 'Basis Angka',   desk: 'Biner, oktal, heksa, dan Romawi',    kata: 'biner heksadesimal oktal romawi bilangan' }
 ];
 
@@ -534,6 +535,213 @@ function bagiHitung() {
     tampilHasil('bagiHasil', h);
 }
 TOOL_OPEN.tagihan = bagiHitung;
+
+// ==========================================================================
+// 🏦 KEUANGAN: cicilan (anuitas & flat), bunga majemuk, target tabungan
+// Perkiraan untuk membantu berhitung. Angka resmi bank/lembaga keuangan bisa berbeda
+// (biaya admin, asuransi, pembulatan, cara hitung hari).
+// ==========================================================================
+const rp0 = n => 'Rp ' + Math.round(n).toLocaleString('id-ID');
+const angka0 = n => Math.round(n).toLocaleString('id-ID');
+
+// Uang: "500.000.000", "Rp 1.250.000", "1500000", "1250,50" -> angka; selain itu NaN.
+// (titik sebagai pemisah ribuan seperti kebiasaan di Indonesia; "1.500" = 1500)
+function keuUang(s) {
+    s = String(s).replace(/rp\.?/i, '').replace(/\s/g, '');
+    if (!s) return NaN;
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) return parseFloat(s.replace(/\./g, '').replace(',', '.'));
+    if (/^\d+(,\d+)?$/.test(s)) return parseFloat(s.replace(',', '.'));
+    if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+    return NaN;
+}
+function keuPersen(s) {
+    s = String(s).replace('%', '').replace(/\s/g, '');
+    return /^\d+([.,]\d+)?$/.test(s) ? parseFloat(s.replace(',', '.')) : NaN;
+}
+function keuBulat(s) { s = String(s).replace(/\s/g, ''); return /^\d+$/.test(s) ? parseInt(s, 10) : NaN; }
+
+// ---- rumus murni (bisa diuji sendiri) ----
+// cicilan bulanan anuitas: P·i / (1 − (1+i)^−n), i = bunga tahunan / 12
+function keuAnuitas(P, rTahun, n) {
+    const i = rTahun / 1200;
+    if (i === 0) return P / n;
+    return P * i / (1 - Math.pow(1 + i, -n));
+}
+// jadwal angsuran anuitas; angsuran terakhir melunasi sisa supaya saldo akhir tepat 0
+function keuJadwalAnuitas(P, rTahun, n, cicilan) {
+    const i = rTahun / 1200;
+    let saldo = P;
+    const baris = [];
+    for (let k = 1; k <= n; k++) {
+        const bunga = saldo * i;
+        let pokok = cicilan - bunga;
+        if (k === n) pokok = saldo;
+        saldo -= pokok;
+        baris.push({ bulan: k, bayar: pokok + bunga, pokok, bunga, sisa: Math.max(0, saldo) });
+    }
+    return baris;
+}
+// bunga flat: bunga dihitung dari pokok awal selama tenor, lalu dibagi rata
+function keuFlat(P, rTahun, n) {
+    const totalBunga = P * (rTahun / 100) * (n / 12);
+    return { cicilan: (P + totalBunga) / n, totalBunga };
+}
+function keuJadwalFlat(P, rTahun, n) {
+    const f = keuFlat(P, rTahun, n), pokok = P / n, bunga = f.totalBunga / n;
+    return Array.from({ length: n }, (_, k) => ({ bulan: k + 1, bayar: f.cicilan, pokok, bunga, sisa: Math.max(0, P - pokok * (k + 1)) }));
+}
+// bunga tahunan (anuitas) yang setara dengan cicilan flat tersebut; dicari dengan bagi dua
+function keuEfektifDariFlat(P, cicilan, n) {
+    if (cicilan * n <= P * (1 + 1e-12)) return 0;
+    const f = i => P * i / (1 - Math.pow(1 + i, -n)) - cicilan;
+    let lo = 0, hi = 1;
+    if (f(hi) < 0) return null;
+    for (let k = 0; k < 200; k++) { const mid = (lo + hi) / 2; if (f(mid) > 0) hi = mid; else lo = mid; }
+    return ((lo + hi) / 2) * 1200;
+}
+// nilai akhir: modal awal P + setoran C di akhir tiap bulan, bunga dimajemukkan bulanan
+function keuNilaiAkhir(P, C, rTahun, bulan) {
+    const i = rTahun / 1200;
+    if (i === 0) return P + C * bulan;
+    const g = Math.pow(1 + i, bulan);
+    return P * g + C * (g - 1) / i;
+}
+// setoran bulanan agar mencapai target T dalam `bulan` bulan
+function keuSetoranTarget(T, P, rTahun, bulan) {
+    const i = rTahun / 1200;
+    if (i === 0) return Math.max(0, (T - P) / bulan);
+    const g = Math.pow(1 + i, bulan);
+    return Math.max(0, (T - P * g) * i / (g - 1));
+}
+// berapa bulan (pecahan) sampai mencapai T dengan setoran C; Infinity kalau tidak akan tercapai
+function keuLamaTarget(T, P, C, rTahun) {
+    if (P >= T) return 0;
+    const i = rTahun / 1200;
+    if (i === 0) return C > 0 ? (T - P) / C : Infinity;
+    if (C <= 0) return P > 0 ? Math.log(T / P) / Math.log(1 + i) : Infinity;
+    return Math.log((T * i + C) / (P * i + C)) / Math.log(1 + i);
+}
+
+// ---- antarmuka ----
+function keuMode(mode, btn) { segPilih('keu', mode, btn); keuHitung(); }
+
+function keuHitung() {
+    if (!$('keu-cicilan').classList.contains('hidden')) keuCicilan();
+    else if (!$('keu-majemuk').classList.contains('hidden')) keuMajemuk();
+    else keuTarget();
+}
+
+const keuKosong = ids => ids.some(id => $(id).value.trim() === '');
+const keuLamaTeks = b => { const y = Math.floor(b / 12), m = b % 12; return (y ? y + ' tahun' : '') + (y && m ? ' ' : '') + (m || !y ? m + ' bulan' : ''); };
+
+function keuTabel(kepala, baris) {
+    return '<table class="tabel"><thead><tr>' + kepala.map(k => '<th>' + k + '</th>').join('') + '</tr></thead><tbody>' +
+        baris.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+
+function keuCicilan() {
+    const box = $('cicJadwal');
+    if (keuKosong(['cicPinjaman', 'cicBunga', 'cicTenor'])) { sembunyiHasil('cicHasil'); box.classList.add('hidden'); return; }
+    const P = keuUang($('cicPinjaman').value), r = keuPersen($('cicBunga').value), tn = keuBulat($('cicTenor').value);
+    const n = $('cicSatuan').value === 'tahun' ? tn * 12 : tn;
+    const salah = m => { tampilHasil('cicHasil', m, true); box.classList.add('hidden'); };
+    if (!(P > 0)) return salah('Jumlah pinjaman harus berupa angka lebih dari 0, contoh 500.000.000.');
+    if (isNaN(r)) return salah('Bunga harus berupa angka, contoh 9 atau 9,5.');
+    if (r > 100) return salah('Bunga di atas 100% per tahun tidak masuk akal. Periksa lagi angkanya.');
+    if (!(n >= 1)) return salah('Tenor harus bilangan bulat minimal 1.');
+    if (n > 600) return salah('Tenor maksimal 50 tahun (600 bulan).');
+    const flat = $('cicMetode').value === 'flat';
+    let cicilan, totalBunga, baris, tambahan = '';
+    if (flat) {
+        const f = keuFlat(P, r, n);
+        cicilan = f.cicilan; totalBunga = f.totalBunga; baris = keuJadwalFlat(P, r, n);
+        const ef = keuEfektifDariFlat(P, cicilan, n);
+        if (r > 0 && ef !== null) tambahan = `<br><span class="muted">Bunga flat ${String(r).replace('.', ',')}% setara bunga efektif (anuitas) sekitar <b>${ef.toFixed(2).replace('.', ',')}%</b> per tahun.</span>`;
+    } else {
+        cicilan = keuAnuitas(P, r, n);
+        baris = keuJadwalAnuitas(P, r, n, cicilan);
+        totalBunga = baris.reduce((a, b) => a + b.bunga, 0);
+    }
+    const total = P + totalBunga;
+    tampilHasil('cicHasil',
+        `<span class="big">Cicilan per bulan: <b>${rp0(cicilan)}</b></span><br>` +
+        `Total bayar: <b>${rp0(total)}</b> (${n} bulan)<br>` +
+        `Total bunga: <b>${rp0(totalBunga)}</b> (${(totalBunga / P * 100).toFixed(1).replace('.', ',')}% dari pinjaman)` +
+        (flat ? '' : `<br><span class="muted">Angsuran pertama: bunga ${rp0(baris[0].bunga)}, pokok ${rp0(baris[0].pokok)}.</span>`) + tambahan);
+    // kolom Cicilan tidak ditampilkan: nilainya tetap (ada di ringkasan di atas) dan tabel jadi muat di layar HP
+    box.innerHTML = keuTabel(['Bln', 'Pokok', 'Bunga', 'Sisa'], baris.map(b => [b.bulan, angka0(b.pokok), angka0(b.bunga), angka0(b.sisa)]));
+    box.classList.remove('hidden');
+}
+
+function keuMajemuk() {
+    const box = $('majTabel');
+    const salah = m => { tampilHasil('majHasil', m, true); box.classList.add('hidden'); };
+    if ($('majBunga').value.trim() === '' || $('majTahun').value.trim() === '') { sembunyiHasil('majHasil'); box.classList.add('hidden'); return; }
+    const P = $('majModal').value.trim() === '' ? 0 : keuUang($('majModal').value);
+    const C = $('majSetoran').value.trim() === '' ? 0 : keuUang($('majSetoran').value);
+    const r = keuPersen($('majBunga').value), th = keuBulat($('majTahun').value);
+    if (isNaN(P) || P < 0) return salah('Modal awal harus berupa angka (boleh dikosongkan), contoh 10.000.000.');
+    if (isNaN(C) || C < 0) return salah('Setoran bulanan harus berupa angka (boleh dikosongkan), contoh 1.000.000.');
+    if (P === 0 && C === 0) return salah('Isi modal awal atau setoran bulanan.');
+    if (isNaN(r) || r > 100) return salah('Bunga per tahun harus angka antara 0 dan 100, contoh 6 atau 6,5.');
+    if (!(th >= 1) || th > 100) return salah('Lama investasi harus bilangan bulat 1 sampai 100 tahun.');
+    const akhir = keuNilaiAkhir(P, C, r, th * 12), modal = P + C * th * 12, bunga = akhir - modal;
+    tampilHasil('majHasil',
+        `<span class="big">Nilai akhir: <b>${rp0(akhir)}</b></span><br>` +
+        `Total modal + setoran: <b>${rp0(modal)}</b><br>` +
+        `Total bunga: <b>${rp0(bunga)}</b>` + (modal > 0 ? ` (${(akhir / modal).toFixed(2).replace('.', ',')}× lipat modal)` : '') +
+        `<br><span class="muted">Bunga dimajemukkan tiap bulan, setoran dilakukan di akhir bulan, tanpa pajak dan biaya.</span>`);
+    const baris = [];
+    for (let y = 1; y <= th; y++) { const s = keuNilaiAkhir(P, C, r, y * 12), m = P + C * y * 12; baris.push([y, angka0(m), angka0(s - m), angka0(s)]); }
+    box.innerHTML = keuTabel(['Thn', 'Disetor', 'Bunga', 'Saldo'], baris);
+    box.classList.remove('hidden');
+}
+
+function keuTarMode() {
+    const lama = $('tarMode').value === 'lama';
+    $('tar-grup-setoran').classList.toggle('hidden', lama);
+    $('tar-grup-lama').classList.toggle('hidden', !lama);
+    keuTarget();
+}
+
+function keuTarget() {
+    const lama = $('tarMode').value === 'lama';
+    const wajib = lama ? ['tarTarget', 'tarSetoran'] : ['tarTarget', 'tarJangka'];
+    if (keuKosong(wajib)) { sembunyiHasil('tarHasil'); return; }
+    const T = keuUang($('tarTarget').value);
+    const P = $('tarModal').value.trim() === '' ? 0 : keuUang($('tarModal').value);
+    const r = $('tarBunga').value.trim() === '' ? 0 : keuPersen($('tarBunga').value);
+    const salah = m => tampilHasil('tarHasil', m, true);
+    if (!(T > 0)) return salah('Target harus berupa angka lebih dari 0, contoh 100.000.000.');
+    if (isNaN(P) || P < 0) return salah('Modal awal harus berupa angka (boleh dikosongkan).');
+    if (isNaN(r) || r > 100) return salah('Bunga per tahun harus angka antara 0 dan 100 (boleh dikosongkan = 0).');
+    const catatan = '<br><span class="muted">Bunga dimajemukkan tiap bulan, setoran di akhir bulan, tanpa pajak dan biaya.</span>';
+    if (lama) {
+        const C = keuUang($('tarSetoran').value);
+        if (!(C > 0)) return salah('Setoran bulanan harus berupa angka lebih dari 0, contoh 1.000.000.');
+        if (P >= T) return tampilHasil('tarHasil', 'Modal awal saja sudah mencapai target. 🎉');
+        const n = keuLamaTarget(T, P, C, r);
+        if (!isFinite(n)) return salah('Target tidak akan tercapai dengan angka ini.');
+        const bulan = Math.ceil(n - 1e-9);
+        if (bulan > 1200) return salah('Butuh lebih dari 100 tahun. Naikkan setoran atau bunga.');
+        const akhir = keuNilaiAkhir(P, C, r, bulan), modal = P + C * bulan;
+        return tampilHasil('tarHasil',
+            `<span class="big">Tercapai dalam <b>${keuLamaTeks(bulan)}</b></span> <span class="muted">(${bulan} bulan)</span><br>` +
+            `Saldo saat itu: <b>${rp0(akhir)}</b><br>Total setoran + modal: <b>${rp0(modal)}</b><br>Bunga yang diperoleh: <b>${rp0(akhir - modal)}</b>` + catatan);
+    }
+    const jangka = keuBulat($('tarJangka').value);
+    const bulan = $('tarSatuan').value === 'tahun' ? jangka * 12 : jangka;
+    if (!(bulan >= 1)) return salah('Jangka waktu harus bilangan bulat minimal 1.');
+    if (bulan > 1200) return salah('Jangka waktu maksimal 100 tahun.');
+    if (P * Math.pow(1 + r / 1200, bulan) >= T) return tampilHasil('tarHasil', 'Modal awal saja sudah cukup mencapai target pada jangka waktu itu, tanpa setoran bulanan. 🎉');
+    const C = keuSetoranTarget(T, P, r, bulan), modal = P + C * bulan;
+    tampilHasil('tarHasil',
+        `<span class="big">Setoran per bulan: <b>${rp0(C)}</b></span><br>` +
+        `Total setoran: <b>${rp0(C * bulan)}</b> (${keuLamaTeks(bulan)})<br>` +
+        `Bunga yang diperoleh: <b>${rp0(T - modal)}</b>` + catatan);
+}
+TOOL_OPEN.keuangan = keuHitung;
+
 
 // ==========================================================================
 // 🔢 BASIS ANGKA & ROMAWI

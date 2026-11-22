@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Toolkit">
 <title>Advanced Tools</title>
-<link rel="stylesheet" href="advanced.css?v=4">
+<link rel="stylesheet" href="advanced.css?v=6">
 <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap" rel="stylesheet">
 </head>
 <body>
@@ -316,6 +316,70 @@
         </div>
       </div>
 
+      <!-- Keuangan -->
+      <div id="tool-keuangan" class="tool-panel hidden">
+        <div class="seg" role="tablist">
+          <button class="seg-btn active" data-seg="keu:cicilan" onclick="keuMode('cicilan', this)">Cicilan</button>
+          <button class="seg-btn" data-seg="keu:majemuk" onclick="keuMode('majemuk', this)">Bunga majemuk</button>
+          <button class="seg-btn" data-seg="keu:target" onclick="keuMode('target', this)">Target</button>
+        </div>
+        <div class="tool-box">
+          <div id="keu-cicilan" class="seg-pane">
+            <label class="lbl" for="cicPinjaman">Jumlah pinjaman (Rp)</label>
+            <input type="text" id="cicPinjaman" inputmode="decimal" placeholder="mis. 500.000.000" autocomplete="off" oninput="keuHitung()">
+            <div class="two dua-lebar">
+              <div><label class="lbl" for="cicBunga">Bunga per tahun (%)</label><input type="text" id="cicBunga" inputmode="decimal" placeholder="mis. 9" autocomplete="off" oninput="keuHitung()"></div>
+              <div><label class="lbl" for="cicTenor">Tenor</label>
+                <div class="gabung"><input type="text" id="cicTenor" inputmode="numeric" placeholder="mis. 15" autocomplete="off" oninput="keuHitung()">
+                  <select id="cicSatuan" onchange="keuHitung()" aria-label="Satuan tenor"><option value="tahun">tahun</option><option value="bulan">bulan</option></select></div></div>
+            </div>
+            <label class="lbl" for="cicMetode">Cara hitung bunga</label>
+            <select id="cicMetode" onchange="keuHitung()">
+              <option value="anuitas">Anuitas / efektif (umum di KPR)</option>
+              <option value="flat">Flat (umum di kredit kendaraan)</option>
+            </select>
+            <div id="cicHasil" class="hasil-box"></div>
+            <div id="cicJadwal" class="tabel-scroll hidden" tabindex="0" aria-label="Jadwal angsuran"></div>
+          </div>
+          <div id="keu-majemuk" class="seg-pane hidden">
+            <div class="two">
+              <div><label class="lbl" for="majModal">Modal awal (Rp)</label><input type="text" id="majModal" inputmode="decimal" placeholder="mis. 10.000.000" autocomplete="off" oninput="keuHitung()"></div>
+              <div><label class="lbl" for="majSetoran">Setoran per bulan</label><input type="text" id="majSetoran" inputmode="decimal" placeholder="mis. 1.000.000" autocomplete="off" oninput="keuHitung()"></div>
+            </div>
+            <div class="two">
+              <div><label class="lbl" for="majBunga">Bunga per tahun (%)</label><input type="text" id="majBunga" inputmode="decimal" placeholder="mis. 6" autocomplete="off" oninput="keuHitung()"></div>
+              <div><label class="lbl" for="majTahun">Lama (tahun)</label><input type="text" id="majTahun" inputmode="numeric" placeholder="mis. 10" autocomplete="off" oninput="keuHitung()"></div>
+            </div>
+            <div id="majHasil" class="hasil-box"></div>
+            <div id="majTabel" class="tabel-scroll hidden" tabindex="0" aria-label="Perkembangan per tahun"></div>
+          </div>
+          <div id="keu-target" class="seg-pane hidden">
+            <label class="lbl" for="tarMode">Yang ingin dihitung</label>
+            <select id="tarMode" onchange="keuTarMode()">
+              <option value="setoran">Hitung setoran bulanan</option>
+              <option value="lama">Hitung lama tercapai</option>
+            </select>
+            <label class="lbl" for="tarTarget">Target dana (Rp)</label>
+            <input type="text" id="tarTarget" inputmode="decimal" placeholder="mis. 100.000.000" autocomplete="off" oninput="keuHitung()">
+            <div class="two">
+              <div><label class="lbl" for="tarModal">Modal awal (opsional)</label><input type="text" id="tarModal" inputmode="decimal" placeholder="mis. 5.000.000" autocomplete="off" oninput="keuHitung()"></div>
+              <div><label class="lbl" for="tarBunga">Bunga per tahun (%)</label><input type="text" id="tarBunga" inputmode="decimal" placeholder="mis. 5 (boleh kosong)" autocomplete="off" oninput="keuHitung()"></div>
+            </div>
+            <div id="tar-grup-setoran">
+              <label class="lbl" for="tarJangka">Jangka waktu</label>
+              <div class="gabung"><input type="text" id="tarJangka" inputmode="numeric" placeholder="mis. 5" autocomplete="off" oninput="keuHitung()">
+                <select id="tarSatuan" onchange="keuHitung()" aria-label="Satuan jangka waktu"><option value="tahun">tahun</option><option value="bulan">bulan</option></select></div>
+            </div>
+            <div id="tar-grup-lama" class="hidden">
+              <label class="lbl" for="tarSetoran">Setoran per bulan (Rp)</label>
+              <input type="text" id="tarSetoran" inputmode="decimal" placeholder="mis. 1.500.000" autocomplete="off" oninput="keuHitung()">
+            </div>
+            <div id="tarHasil" class="hasil-box"></div>
+          </div>
+        </div>
+        <p class="muted-kecil">Perkiraan untuk membantu berhitung, <b>bukan nasihat keuangan</b>. Angka resmi dari bank atau lembaga keuangan bisa berbeda (biaya admin, asuransi, pembulatan, dan cara hitung hari). Tulis uang dengan titik sebagai pemisah ribuan, mis. 500.000.000.</p>
+      </div>
+
       <!-- Basis Angka -->
       <div id="tool-basis" class="tool-panel hidden">
         <div class="tool-box">
@@ -477,9 +541,9 @@
 
 </div>
 
-<script src="advanced.js?v=4"></script>
-<script src="advanced-tools.js?v=4" onerror="window.__toolsError = 'file advanced-tools.js tidak ditemukan'"></script>
-<script src="advanced-qr.js?v=4" onerror="window.__moduleError['advanced-qr.js'] = 'file advanced-qr.js tidak ditemukan'"></script>
+<script src="advanced.js?v=5"></script>
+<script src="advanced-tools.js?v=6" onerror="window.__toolsError = 'file advanced-tools.js tidak ditemukan'"></script>
+<script src="advanced-qr.js?v=5" onerror="window.__moduleError['advanced-qr.js'] = 'file advanced-qr.js tidak ditemukan'"></script>
 <script src="pwa.js?v=1"></script>
 </body>
 </html>

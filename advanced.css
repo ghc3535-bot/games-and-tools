@@ -500,3 +500,27 @@ h2 .t-ico { margin-right: 2px; }
 .qr-opsi[open] summary { margin-bottom: 8px; }
 .qr-opsi input[type="color"] { width: 100%; }
 .muted-kecil { margin: 4px 0 0; font-size: 0.82rem; line-height: 1.45; color: var(--text-secondary); }
+
+/* ===== KEUANGAN ===== */
+.gabung { display: flex; gap: 6px; align-items: flex-start; }
+.gabung input { flex: 1; min-width: 0; }
+.gabung select { flex: none; width: auto; min-width: 88px; }
+.dua-lebar { grid-template-columns: 1fr 1.35fr; }
+.tabel-scroll {
+    max-height: 320px;
+    overflow: auto;
+    margin-top: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    -webkit-overflow-scrolling: touch;
+}
+.tabel { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.tabel th, .tabel td { padding: 7px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border-color); }
+.tabel th:first-child, .tabel td:first-child { text-align: left; }
+.tabel thead th { position: sticky; top: 0; z-index: 1; background: var(--input-bg); color: var(--text-secondary); }
+.muted-kecil { margin: 12px 0 0; font-size: 0.82rem; line-height: 1.45; color: var(--text-secondary); }
+@media (max-width: 480px) {
+    .tabel { font-size: 12.5px; }
+    .tabel th, .tabel td { padding: 6px 6px; }
+    .gabung select { min-width: 76px; padding-left: 10px; padding-right: 6px; }
+}
