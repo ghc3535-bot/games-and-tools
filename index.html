@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Toolkit">
 <title>Toolkit</title>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 <div class="app">
@@ -24,6 +24,7 @@
   </div>
 
   <!-- ==================== LAYAR UTAMA ==================== -->
+  <div id="tugasBanner" class="tugas-banner hidden" role="alert"></div>
   <section id="viewHome">
     <h1><span class="t-ico">🧰</span> Toolkit</h1>
     <p class="sub">Kalkulator, catatan, diagram, dan permainan di satu tempat</p>
@@ -80,7 +81,7 @@
       <div id="cadanganStatus" class="status-cadangan" role="status" aria-live="polite"></div>
     </details>
 
-    <p class="versi">Toolkit · <span id="versiApp">v2.8</span> ·
+    <p class="versi">Toolkit · <span id="versiApp">v3.0</span> ·
       <button type="button" id="perbaruiApp" class="tautan" onclick="perbaruiAplikasi()">Perbarui aplikasi</button></p>
   </section>
 
@@ -271,15 +272,53 @@
       <div id="catatanTodo" class="tool-panel hidden"><div class="tool-box">
         <label class="lbl" for="taskInput">Tugas baru</label>
         <div class="tambah-baris">
-          <input type="text" id="taskInput" placeholder="Tambah tugas/catatan..." autocomplete="off">
+          <input type="text" id="taskInput" maxlength="500" placeholder="Tambah tugas…" autocomplete="off">
           <button class="btn-accent" onclick="addTask()">Tambah</button>
+        </div>
+        <details class="opsi-tugas" id="opsiTugas">
+          <summary id="opsiTugasRingkas">⚙️ Tenggat, prioritas &amp; pengingat</summary>
+          <div class="opsi-grid">
+            <div><label class="lbl" for="taskTgl">Tanggal tenggat</label><input type="date" id="taskTgl" onchange="ringkasOpsiTugas()"></div>
+            <div><label class="lbl" for="taskJam">Jam (opsional)</label><input type="time" id="taskJam" onchange="ringkasOpsiTugas()"></div>
+            <div><label class="lbl" for="taskPrio">Prioritas</label>
+              <select id="taskPrio" onchange="ringkasOpsiTugas()"><option value="">Tanpa</option><option value="tinggi">Tinggi</option><option value="sedang">Sedang</option><option value="rendah">Rendah</option></select></div>
+            <div><label class="lbl" for="taskIngat">Ingatkan</label>
+              <select id="taskIngat"><option value="0">Saat tenggat</option><option value="15">15 menit sebelum</option><option value="60">1 jam sebelum</option><option value="1440">1 hari sebelum</option></select></div>
+          </div>
+        </details>
+        <div id="tugasPesan" class="task-info galat-teks" role="status" aria-live="polite"></div>
+        <div class="notif-baris"><span id="notifStatus" class="task-info"></span><button type="button" id="notifTombol" class="btn-soft" onclick="aktifkanNotif()">Aktifkan</button></div>
+        <div class="two tugas-kontrol">
+          <div><label class="lbl" for="taskUrut">Urutkan</label><select id="taskUrut" onchange="ubahTampilanTugas()"><option value="tenggat">Tenggat</option><option value="prioritas">Prioritas</option><option value="terbaru">Terbaru</option></select></div>
+          <div><label class="lbl" for="taskFilter">Tampilkan</label><select id="taskFilter" onchange="ubahTampilanTugas()"><option value="semua">Semua</option><option value="belum">Belum selesai</option><option value="hariini">Hari ini</option><option value="terlambat">Terlambat</option><option value="selesai">Selesai</option></select></div>
         </div>
         <div id="taskInfo" class="task-info"></div>
         <ul id="taskList"></ul>
+        <p class="catatan-kecil">Notifikasi muncul saat Toolkit sedang terbuka. Untuk alarm yang tepat waktu saat aplikasi tertutup, ketuk 📆 di tugas lalu buka berkasnya di Kalender HP.</p>
 
-        <label class="lbl" for="noteArea">📝 Catatan panjang <span id="noteStatus" class="note-status"></span></label>
-        <textarea id="noteArea" rows="6" placeholder="Tulis catatan panjang di sini… (tersimpan otomatis)"></textarea>
-        <button class="btn-soft" onclick="clearNote()">Hapus catatan</button>
+        <div class="bagian-judul"><b>📝 Catatan</b> <span id="catatanJumlah" class="task-info"></span></div>
+        <div id="catatanDaftarView">
+          <div class="tambah-baris">
+            <input type="search" id="catatanCari" placeholder="Cari di judul dan isi catatan…" autocomplete="off" aria-label="Cari catatan" oninput="tampilCatatan()">
+            <button type="button" class="btn-accent" onclick="catatanBaru()">+ Baru</button>
+          </div>
+          <div id="catatanDaftar" class="catatan-daftar"></div>
+        </div>
+        <div id="catatanEditor" class="catatan-editor hidden">
+          <div class="editor-bar">
+            <button type="button" class="btn-soft" onclick="tutupEditor()">← Daftar catatan</button>
+            <span id="catatanSimpan" class="note-status" role="status"></span>
+          </div>
+          <input type="text" id="catatanJudul" maxlength="100" placeholder="Judul" autocomplete="off" oninput="catatanUbah()">
+          <textarea id="catatanIsi" rows="10" placeholder="Tulis catatan di sini… (tersimpan otomatis)" oninput="catatanUbah()"></textarea>
+          <div class="three btn-baris">
+            <button type="button" class="btn-soft" id="catatanSemat" onclick="catatanSematkan()">📌 Semat</button>
+            <button type="button" class="btn-soft" onclick="catatanSalin(this)">📋 Salin</button>
+            <button type="button" class="btn-soft hapus-btn" onclick="catatanHapus()">🗑 Hapus</button>
+          </div>
+        </div>
+        <div id="catatanUrungkan" class="toast-lokal hidden">Catatan dihapus. <button type="button" class="tautan" onclick="catatanUrungkanHapus()">Urungkan</button></div>
+        <div id="catatanStatus" class="task-info" role="status" aria-live="polite"></div>
       </div></div>
 
       <!-- STOPWATCH -->
@@ -297,7 +336,7 @@
   </section>
 
 </div>
-<script src="script.js?v=9"></script>
+<script src="script.js?v=12"></script>
 <script src="pwa.js?v=1"></script>
 </body>
 </html>

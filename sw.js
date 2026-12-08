@@ -92,3 +92,28 @@ self.addEventListener('fetch', event => {
     if (url.origin !== self.location.origin) return;   // font Google dsb. tidak dicegat
     event.respondWith(jaringanDulu(event));
 });
+
+// Klik notifikasi pengingat tugas: fokus ke jendela Toolkit yang sudah terbuka, atau buka yang baru.
+self.addEventListener('notificationclick', event => {
+    event.notification.close();
+    const data = event.notification.data || {};
+    const asal = new URL(self.registration.scope);
+    let alamat = new URL('index.html#tools/catatanTodo', asal).href;
+    if (typeof data.url === 'string' && data.url) {   // hanya alamat di situs ini yang boleh dibuka (jangan percaya data mentah)
+        try {
+            const dituju = new URL(data.url, asal);
+            if (dituju.origin === asal.origin && dituju.href.startsWith(asal.href)) alamat = dituju.href;
+        } catch (e) { /* pakai alamat bawaan */ }
+    }
+    event.waitUntil((async () => {
+        const daftar = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const c of daftar) {
+            if (c.url.startsWith(self.registration.scope)) {
+                await c.focus();
+                if ('navigate' in c) { try { await c.navigate(alamat); } catch (e) { /* abaikan */ } }
+                return;
+            }
+        }
+        await self.clients.openWindow(alamat);
+    })());
+});

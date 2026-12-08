@@ -169,6 +169,27 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ===== 4. CARI =====
+// membaca daftar dari penyimpanan dengan aman (data rusak / bukan daftar -> kosong)
+function bacaDaftarAman(kunci) {
+    try { const v = JSON.parse(localStorage.getItem(kunci)); return Array.isArray(v) ? v : []; }
+    catch (e) { return []; }
+}
+
+// beri tanda pada semua kata yang dicari (teks aman dari HTML)
+function sorotKata(teks, kata) {
+    const safe = escapeHTML(teks);
+    const pola = kata.map(k => escapeHTML(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    return pola ? safe.replace(new RegExp('(' + pola + ')', 'gi'), '<mark>$1</mark>') : safe;
+}
+
+function cuplikanCari(isi, kata) {
+    const rata = String(isi).replace(/\s+/g, ' ').trim();
+    const low = rata.toLowerCase();
+    const pos = kata.map(k => low.indexOf(k)).filter(p => p >= 0);
+    const mulai = pos.length ? Math.max(0, Math.min.apply(null, pos) - 40) : 0;
+    return (mulai > 0 ? '…' : '') + rata.slice(mulai, mulai + 160) + (mulai + 160 < rata.length ? '…' : '');
+}
+
 function doSearch() {
     const query = document.getElementById("searchInput").value.trim().toLowerCase();
     const resultsDiv = document.getElementById("searchResults");
@@ -178,21 +199,29 @@ function doSearch() {
         return;
     }
 
+    const kata = query.split(/\s+/).filter(Boolean);
+    const cocok = teks => kata.every(k => String(teks).toLowerCase().includes(k));
     let results = [];
 
-    const note = localStorage.getItem('note') || "";
-    const todos = JSON.parse(localStorage.getItem('tasks')) || [];
-    const historyList = JSON.parse(localStorage.getItem('calcHistory')) || [];
-
-    // 1. Cari di Catatan
-    if (note.toLowerCase().includes(query)) {
-        results.push(`📝 <b>Catatan:</b>\n${highlightText(note, query)}`);
+    // 1. Catatan (banyak catatan berjudul). Catatan panjang versi lama dicari hanya kalau belum dipindahkan.
+    const adaCatatanBaru = localStorage.getItem('catatan_v2') !== null;
+    bacaDaftarAman('catatan_v2').forEach(n => {
+        if (!n || typeof n.isi !== 'string') return;
+        const judul = typeof n.judul === 'string' ? n.judul : '';
+        if (cocok(judul + ' ' + n.isi)) {
+            const nama = judul.trim() || n.isi.trim().split('\n')[0].slice(0, 40) || '(Tanpa judul)';
+            results.push(`📝 <b>${sorotKata(nama, kata)}</b>\n${sorotKata(cuplikanCari(n.isi, kata), kata)}`);
+        }
+    });
+    if (!adaCatatanBaru) {
+        let note = ""; try { note = localStorage.getItem('note') || ""; } catch (e) {}
+        if (note && cocok(note)) results.push(`📝 <b>Catatan:</b>\n${sorotKata(cuplikanCari(note, kata), kata)}`);
     }
 
-    // 2. Cari di To-Do
-    todos.forEach((t, i) => {
-        if (t.text.toLowerCase().includes(query)) {
-            results.push(`✅ <b>To-Do ${i+1}:</b> ${highlightText(t.text, query)} ${t.done? '[Selesai]' : ''}`);
+    // 2. To-Do
+    bacaDaftarAman('tasks').forEach((t, i) => {
+        if (t && typeof t.text === 'string' && cocok(t.text)) {
+            results.push(`✅ <b>To-Do ${i+1}:</b> ${sorotKata(t.text, kata)} ${t.done? '[Selesai]' : ''}`);
         }
     });
 

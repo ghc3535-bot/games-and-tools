@@ -14,7 +14,7 @@ let stopwatchTime = 0;
 let isRunning = false;
 
 // TO-DO + CATATAN GABUNG - hapus 'todos' lama biar gak bentrok
-let tasks = bacaDaftar('tasks').filter(t => t && typeof t.text === 'string');
+let tasks = [];                 // diisi oleh muatTugas() setelah modul To-Do terdefinisi
 
 // ==========================================================================
 // DAFTAR TOOL & NAVIGASI
@@ -30,7 +30,7 @@ const TOOLS_UTAMA = [
     { id: 'diagram',         icon: '📉', nama: 'Diagram',         desk: 'Bar, line, pie, donut, lalu ekspor',       kata: 'chart grafik bar line pie donut png jpg gambar' },
     { id: 'suhu',            icon: '🌡️', nama: 'Suhu',            desk: 'Celcius, Fahrenheit, Kelvin',              kata: 'celcius fahrenheit kelvin konversi' },
     { id: 'uang',            icon: '💱', nama: 'Uang',            desk: 'Konversi IDR, USD, EUR, JPY, SGD',         kata: 'kurs rupiah dollar euro yen konversi' },
-    { id: 'catatanTodo',     icon: '📝', nama: 'Catatan & To-Do', desk: 'Daftar tugas dan catatan tersimpan',       kata: 'todo tugas catatan note' },
+    { id: 'catatanTodo',     icon: '📝', nama: 'Catatan & To‑Do', desk: 'Daftar tugas dan banyak catatan, bisa dicari',       kata: 'todo tugas catatan note' },
     { id: 'stopwatch',       icon: '⏱️', nama: 'Stopwatch',       desk: 'Hitung waktu dengan lap',                  kata: 'waktu timer lap detik' }
 ];
 
@@ -80,7 +80,7 @@ function tampilTool(id) {
     $('toolView').classList.remove('hidden');
     document.querySelectorAll('.tool-panel').forEach(p => p.classList.toggle('hidden', p.id !== id));
     $('toolTitle').innerHTML = `<span class="t-ico">${t.icon}</span> ${t.nama}`;   // ikon di luar efek gradasi supaya tetap berwarna
-    if (id === 'catatanTodo') { showTasks(); loadNote(); }
+    if (id === 'catatanTodo') { showTasks(); segarkanCatatan(); }
     if (id === 'diagram' && diagramDrawn && lastDiagramSpec && $('chartContainer').clientWidth !== lastDiagramWidth) renderDiagram(lastDiagramSpec);
 }
 
@@ -90,9 +90,9 @@ function renderHome() {
     $('homeTanggal').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     const baris = [];
     try {
-        tasks = bacaDaftar('tasks').filter(t => t && typeof t.text === 'string');
-        const belum = tasks.filter(t => !t.done).length;
-        if (belum > 0) baris.push(`<a class="info-baris" href="#tools/catatanTodo"><span>📝</span><span class="ib-teks">${belum} tugas belum selesai</span><span class="ib-aksi">Buka ›</span></a>`);
+        tasks = muatTugas();
+        const belum = tasks.filter(t => !t.done).length, telat = hitungTerlambat(Date.now());
+        if (belum > 0) baris.push(`<a class="info-baris" href="#tools/catatanTodo"><span>📝</span><span class="ib-teks">${belum} tugas belum selesai${telat ? ' · ' + telat + ' terlambat' : ''}</span><span class="ib-aksi">Buka ›</span></a>`);
     } catch (e) { /* abaikan data rusak */ }
     try {
         const catur = JSON.parse(localStorage.getItem('catur_save_v1'));
@@ -131,7 +131,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     showTasks();
-    loadNote();
+    segarkanCatatan();
     updateStopwatchDisplay();
 
     renderToolGrid();
@@ -892,75 +892,580 @@ function clearHistory() {
     document.getElementById("history").innerHTML = "<div>History dihapus</div>";
 }
 
-// TO-DO + CATATAN GABUNG
-function addTask() {
-  let input = document.getElementById('taskInput');
-  if(!input) return;
-  let text = input.value.trim();
-  if(text!== "") {
-    tasks.push({text: text, done: false});
-    input.value = "";
-    saveTasks();
-    showTasks();
-  }
+// ==========================================================================
+// TO-DO: tenggat, prioritas, pengingat
+// Pengingat: (1) notifikasi saat Toolkit sedang terbuka, (2) berkas kalender (.ics) untuk alarm yang
+// tepat waktu di aplikasi Kalender HP. Browser tidak bisa menjadwalkan notifikasi saat aplikasi tertutup
+// tanpa server, jadi hal itu sengaja tidak dijanjikan.
+// Bentuk tugas: { id, text, done, due?: 'YYYY-MM-DD' | 'YYYY-MM-DDTHH:MM', prio?, ingat?: menit sebelum }
+// Tugas lama (hanya text & done) tetap berfungsi.
+// ==========================================================================
+const PRIO_LIST = ['tinggi', 'sedang', 'rendah'];
+const PRIO_LABEL = { tinggi: 'Tinggi', sedang: 'Sedang', rendah: 'Rendah' };
+const INGAT_OPSI = [0, 15, 60, 1440];
+const INGAT_LABEL = { 0: 'Saat tenggat', 15: '15 menit sebelum', 60: '1 jam sebelum', 1440: '1 hari sebelum' };
+const JAM_DEFAULT = 8;                      // tugas tanpa jam: pengingat & kalender pukul 08.00, terlambat setelah hari itu berakhir
+const MAKS_TUGAS = 2000, MAKS_TEKS_TUGAS = 500;
+const RE_DUE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/;
+const idTugas = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const hariKe = ms => { const d = new Date(ms); return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000); };
+let tugasUrut = 'tenggat', tugasFilter = 'semua', tugasEdit = null;
+
+// 'YYYY-MM-DD[THH:MM]' (waktu lokal) -> { ms, adaJam, batas } atau null kalau tidak sah (mis. 31 Februari)
+function uraiDue(due) {
+    const m = RE_DUE.exec(String(due || ''));
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3], adaJam = m[4] !== undefined, h = adaJam ? +m[4] : JAM_DEFAULT, mi = adaJam ? +m[5] : 0;
+    if (h > 23 || mi > 59) return null;
+    const tgl = new Date(y, mo - 1, d, h, mi, 0, 0);
+    if (tgl.getFullYear() !== y || tgl.getMonth() !== mo - 1 || tgl.getDate() !== d) return null;
+    return { ms: tgl.getTime(), adaJam, batas: adaJam ? tgl.getTime() : new Date(y, mo - 1, d, 23, 59, 59, 999).getTime() };
+}
+
+function bersihTugas(t) {
+    const o = { id: (typeof t.id === 'string' && /^[\w-]{1,40}$/.test(t.id)) ? t.id : '', text: t.text, done: t.done === true };
+    if (typeof t.due === 'string' && uraiDue(t.due)) o.due = t.due;
+    if (PRIO_LIST.includes(t.prio)) o.prio = t.prio;
+    if (INGAT_OPSI.includes(t.ingat) && o.due) o.ingat = t.ingat;
+    return o;
+}
+
+// membaca tugas dari penyimpanan; tugas lama diberi id tetap (dibutuhkan untuk kalender & pengurutan)
+function muatTugas() {
+    const lihat = new Set(), out = [];
+    let berubah = false;
+    bacaDaftar('tasks').forEach(t => {
+        if (!t || typeof t.text !== 'string') { berubah = true; return; }
+        const b = bersihTugas(t);
+        if (!b.id || lihat.has(b.id)) { b.id = idTugas(); berubah = true; }
+        lihat.add(b.id);
+        out.push(b);
+    });
+    if (berubah) { try { localStorage.setItem('tasks', JSON.stringify(out)); } catch (e) { /* abaikan */ } }
+    return out;
+}
+function saveTasks() { try { localStorage.setItem('tasks', JSON.stringify(tasks)); } catch (e) { tugasPesan('Penyimpanan penuh atau diblokir: perubahan terakhir mungkin belum tersimpan.'); } }
+function tugasPesan(teks) { const el = $('tugasPesan'); if (el) el.textContent = teks || ''; }
+
+// status: selesai | tanpa | terlambat | hariini | besok | nanti
+function statusTugas(t, now) {
+    if (t.done) return 'selesai';
+    const u = uraiDue(t.due);
+    if (!u) return 'tanpa';
+    if (now > u.batas) return 'terlambat';
+    const selisih = hariKe(u.ms) - hariKe(now);
+    return selisih <= 0 ? 'hariini' : selisih === 1 ? 'besok' : 'nanti';
+}
+const jamTeks = ms => { const d = new Date(ms); return String(d.getHours()).padStart(2, '0') + '.' + String(d.getMinutes()).padStart(2, '0'); };
+function tglPendek(ms, now) {
+    const o = { day: 'numeric', month: 'short' };
+    if (new Date(ms).getFullYear() !== new Date(now).getFullYear()) o.year = 'numeric';
+    return new Date(ms).toLocaleDateString('id-ID', o);
+}
+function labelTenggat(t, now) {
+    const u = uraiDue(t.due);
+    if (!u) return '';
+    const jam = u.adaJam ? ' ' + jamTeks(u.ms) : '';
+    if (t.done) return tglPendek(u.ms, now) + jam;
+    const st = statusTugas(t, now), lewat = hariKe(now) - hariKe(u.ms);
+    if (st === 'terlambat') return lewat >= 1 ? 'Terlambat ' + lewat + ' hari' : 'Terlambat' + jam;
+    if (st === 'hariini') return 'Hari ini' + jam;
+    if (st === 'besok') return 'Besok' + jam;
+    return tglPendek(u.ms, now) + jam;
+}
+const hitungTerlambat = now => tasks.filter(t => statusTugas(t, now) === 'terlambat').length;
+
+const opsiPrio = pilih => '<option value="">Tanpa</option>' + PRIO_LIST.map(p => '<option value="' + p + '"' + (p === pilih ? ' selected' : '') + '>' + PRIO_LABEL[p] + '</option>').join('');
+const opsiIngat = pilih => INGAT_OPSI.map(m => '<option value="' + m + '"' + (m === (pilih || 0) ? ' selected' : '') + '>' + INGAT_LABEL[m] + '</option>').join('');
+
+// ----- tampilan -----
+function tugasTerurut(now) {
+    let daftar = tasks.map((t, idx) => ({ t, idx, st: statusTugas(t, now) }));
+    if (tugasFilter === 'belum') daftar = daftar.filter(x => !x.t.done);
+    else if (tugasFilter === 'hariini') daftar = daftar.filter(x => x.st === 'hariini');
+    else if (tugasFilter === 'terlambat') daftar = daftar.filter(x => x.st === 'terlambat');
+    else if (tugasFilter === 'selesai') daftar = daftar.filter(x => x.t.done);
+    const prio = t => { const i = PRIO_LIST.indexOf(t.prio); return i < 0 ? 3 : i; };
+    const due = t => { const u = uraiDue(t.due); return u ? u.ms : Infinity; };
+    daftar.sort((a, b) => (a.t.done - b.t.done) || (
+        tugasUrut === 'prioritas' ? (prio(a.t) - prio(b.t)) || (due(a.t) - due(b.t))
+        : tugasUrut === 'terbaru' ? (b.idx - a.idx)
+        : (due(a.t) - due(b.t)) || (prio(a.t) - prio(b.t))) || (a.idx - b.idx));
+    return daftar;
 }
 
 function showTasks() {
-  let list = document.getElementById('taskList');
-  if(!list) return;
-  list.innerHTML = tasks.map((task, i) => `
-      <li class="${task.done? 'done' : ''}">
-        <input type="checkbox" ${task.done? 'checked' : ''} onchange="toggleTask(${i})" aria-label="Tandai selesai">
-        <span onclick="toggleTask(${i})">${escapeHTML(task.text)}</span>
-        <button onclick="deleteTask(${i})" aria-label="Hapus tugas">✕</button>
-      </li>`).join('');
-  const info = document.getElementById('taskInfo');
-  if(info) {
-    const selesai = tasks.filter(t => t.done).length;
-    info.textContent = tasks.length === 0 ? 'Belum ada tugas.' : `${tasks.length} tugas · ${selesai} selesai`;
-  }
+    const list = document.getElementById('taskList');
+    if (!list) return;
+    const now = Date.now();
+    const daftar = tugasTerurut(now);
+    list.innerHTML = daftar.length === 0 ? '' : daftar.map(({ t, st }) => {
+        const id = escapeHTML(t.id);
+        if (t.id === tugasEdit) {
+            const u = uraiDue(t.due), tgl = u ? t.due.slice(0, 10) : '', jam = u && u.adaJam ? t.due.slice(11, 16) : '';
+            return '<li class="tugas-edit" data-id="' + id + '"><label class="lbl" for="eTeks">Tugas</label>' +
+                '<input type="text" id="eTeks" maxlength="' + MAKS_TEKS_TUGAS + '" value="' + escapeHTML(t.text) + '" autocomplete="off">' +
+                '<div class="opsi-grid"><div><label class="lbl" for="eTgl">Tanggal tenggat</label><input type="date" id="eTgl" value="' + tgl + '"></div>' +
+                '<div><label class="lbl" for="eJam">Jam (opsional)</label><input type="time" id="eJam" value="' + jam + '"></div>' +
+                '<div><label class="lbl" for="ePrio">Prioritas</label><select id="ePrio">' + opsiPrio(t.prio) + '</select></div>' +
+                '<div><label class="lbl" for="eIngat">Ingatkan</label><select id="eIngat">' + opsiIngat(t.ingat) + '</select></div></div>' +
+                '<div class="two"><button type="button" class="btn-accent" onclick="simpanEditTugas(\'' + id + '\')">Simpan</button>' +
+                '<button type="button" class="btn-soft" onclick="batalEditTugas()">Batal</button></div>' +
+                '<div id="tugasPesanEdit" class="task-info galat-teks" role="status"></div></li>';
+        }
+        const meta = (t.due ? '<span class="lencana ' + st + '">' + escapeHTML(labelTenggat(t, now)) + '</span>' : '') +
+            (t.prio ? '<span class="lencana p-' + t.prio + '">' + PRIO_LABEL[t.prio] + '</span>' : '');
+        return '<li class="' + (t.done ? 'done' : '') + '" data-id="' + id + '">' +
+            '<input type="checkbox" ' + (t.done ? 'checked' : '') + ' onchange="toggleTask(\'' + id + '\')" aria-label="Tandai selesai">' +
+            '<div class="tugas-isi"><span class="tugas-teks" onclick="toggleTask(\'' + id + '\')">' + escapeHTML(t.text) + '</span>' +
+            (meta ? '<span class="tugas-meta">' + meta + '</span>' : '') +
+            '<span class="tugas-aksi"><button type="button" onclick="editTugas(\'' + id + '\')" aria-label="Ubah tugas, tenggat, atau prioritas">✏️</button>' +
+            (t.due && !t.done ? '<button type="button" onclick="tugasKeKalender(\'' + id + '\')" aria-label="Tambahkan ke kalender">📆</button>' : '') +
+            '<button type="button" class="hapus" onclick="deleteTask(\'' + id + '\')" aria-label="Hapus tugas">✕</button></span></div></li>';
+    }).join('');
+    if (daftar.length === 0 && tasks.length > 0) list.innerHTML = '<li class="tugas-kosong">Tidak ada tugas pada tampilan ini.</li>';
+    const info = document.getElementById('taskInfo');
+    if (info) {
+        const selesai = tasks.filter(t => t.done).length, telat = hitungTerlambat(now);
+        info.textContent = tasks.length === 0 ? 'Belum ada tugas.' : `${tasks.length} tugas · ${selesai} selesai` + (telat ? ` · ${telat} terlambat` : '');
+    }
 }
 
-function toggleTask(i) {
-  tasks[i].done =!tasks[i].done;
-  saveTasks();
-  showTasks();
+function ubahTampilanTugas() {
+    tugasUrut = $('taskUrut').value; tugasFilter = $('taskFilter').value;
+    try { localStorage.setItem('tugas_tampilan', JSON.stringify({ urut: tugasUrut, filter: tugasFilter })); } catch (e) { /* abaikan */ }
+    showTasks();
+}
+function muatTampilanTugas() {
+    try {
+        const v = JSON.parse(localStorage.getItem('tugas_tampilan'));
+        if (v && ['tenggat', 'prioritas', 'terbaru'].includes(v.urut)) tugasUrut = v.urut;
+        if (v && ['semua', 'belum', 'hariini', 'terlambat', 'selesai'].includes(v.filter)) tugasFilter = v.filter;
+    } catch (e) { /* abaikan */ }
+    if ($('taskUrut')) { $('taskUrut').value = tugasUrut; $('taskFilter').value = tugasFilter; }
 }
 
-function deleteTask(i) {
-  tasks.splice(i, 1);
-  saveTasks();
-  showTasks();
+function ringkasOpsiTugas() {
+    const tgl = $('taskTgl').value, jam = $('taskJam').value, prio = $('taskPrio').value, bagian = [];
+    if (tgl) { const u = uraiDue(tgl + (jam ? 'T' + jam : '')); if (u) bagian.push('Tenggat ' + tglPendek(u.ms, Date.now()) + (u.adaJam ? ' ' + jamTeks(u.ms) : '')); }
+    if (prio) bagian.push(PRIO_LABEL[prio]);
+    $('opsiTugasRingkas').textContent = '⚙️ ' + (bagian.length ? bagian.join(' · ') : 'Tenggat, prioritas & pengingat');
 }
 
-function saveTasks() {
-  localStorage.setItem('tasks', JSON.stringify(tasks));
+// membaca & memeriksa isian tenggat/prioritas/ingat; mengembalikan {due, prio, ingat} atau {galat}
+function bacaOpsiTugas(tgl, jam, prio, ingat) {
+    const o = {};
+    if (jam && !tgl) return { galat: 'Isi tanggal tenggat dulu kalau ingin memakai jam.' };
+    if (tgl) {
+        o.due = tgl + (jam ? 'T' + jam : '');
+        if (!uraiDue(o.due)) return { galat: 'Tanggal atau jam tenggat tidak valid.' };
+    }
+    if (prio) o.prio = prio;
+    if (o.due && Number(ingat) > 0) o.ingat = Number(ingat);
+    return o;
 }
 
-// CATATAN PANJANG
-function loadNote() {
-    const noteArea = document.getElementById('noteArea');
-    if(noteArea) {
-        noteArea.value = localStorage.getItem('note') || '';
-        noteArea.oninput = () => {
-            localStorage.setItem('note', noteArea.value);
-            const st = document.getElementById('noteStatus');
-            if (st) {
-                st.textContent = 'tersimpan ✓';
-                clearTimeout(st._t);
-                st._t = setTimeout(() => { st.textContent = ''; }, 1400);
+function addTask() {
+    const input = document.getElementById('taskInput');
+    if (!input) return;
+    const text = input.value.trim();
+    if (text === '') return;
+    if (text.length > MAKS_TEKS_TUGAS) { tugasPesan('Tugas terlalu panjang (maksimal ' + MAKS_TEKS_TUGAS + ' karakter).'); return; }
+    if (tasks.length >= MAKS_TUGAS) { tugasPesan('Batas ' + MAKS_TUGAS + ' tugas tercapai. Hapus beberapa tugas dulu.'); return; }
+    const opsi = bacaOpsiTugas($('taskTgl').value, $('taskJam').value, $('taskPrio').value, $('taskIngat').value);
+    if (opsi.galat) { tugasPesan(opsi.galat); $('opsiTugas').open = true; return; }
+    tasks.push(Object.assign({ id: idTugas(), text, done: false }, opsi));
+    input.value = '';
+    ['taskTgl', 'taskJam', 'taskPrio'].forEach(id => { $(id).value = ''; });
+    $('taskIngat').value = '0';
+    ringkasOpsiTugas();
+    tugasPesan('');
+    saveTasks();
+    showTasks();
+    cekTenggat();
+}
+
+const cariTugas = id => tasks.find(t => t.id === id);
+function toggleTask(id) { const t = cariTugas(id); if (!t) return; t.done = !t.done; saveTasks(); showTasks(); }
+function deleteTask(id) {
+    const i = tasks.findIndex(t => t.id === id);
+    if (i < 0) return;
+    tasks.splice(i, 1);
+    if (tugasEdit === id) tugasEdit = null;
+    saveTasks(); showTasks();
+}
+function editTugas(id) { tugasEdit = id; showTasks(); const e = $('eTeks'); if (e) e.focus(); }
+function batalEditTugas() { tugasEdit = null; showTasks(); }
+function simpanEditTugas(id) {
+    const t = cariTugas(id);
+    if (!t) return;
+    const text = $('eTeks').value.trim();
+    const salah = m => { $('tugasPesanEdit').textContent = m; };
+    if (!text) return salah('Tugas tidak boleh kosong.');
+    if (text.length > MAKS_TEKS_TUGAS) return salah('Tugas terlalu panjang (maksimal ' + MAKS_TEKS_TUGAS + ' karakter).');
+    const opsi = bacaOpsiTugas($('eTgl').value, $('eJam').value, $('ePrio').value, $('eIngat').value);
+    if (opsi.galat) return salah(opsi.galat);
+    t.text = text;
+    delete t.due; delete t.prio; delete t.ingat;
+    Object.assign(t, opsi);
+    tugasEdit = null;
+    saveTasks(); showTasks(); cekTenggat();
+}
+
+// ----- kalender (.ics) -----
+const icsEscape = x => String(x).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+function icsLipat(baris) {                          // RFC 5545: maks 75 oktet per baris; sambungan diawali spasi; jangan memotong karakter
+    const enc = new TextEncoder();
+    if (enc.encode(baris).length <= 75) return baris;
+    const out = []; let cur = '', len = 0;
+    for (const ch of baris) {
+        const b = enc.encode(ch).length;
+        if (len + b > 75) { out.push(cur); cur = ' '; len = 1; }
+        cur += ch; len += b;
+    }
+    out.push(cur);
+    return out.join('\r\n');
+}
+const icsUtc = ms => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+function buatIcs(t, sekarang) {
+    const u = uraiDue(t.due);
+    if (!u) return null;
+    const mulai = u.ms, akhir = u.ms + 30 * 60000, ingat = INGAT_OPSI.includes(t.ingat) ? t.ingat : 0;
+    const desk = ['Dari Toolkit' + (t.prio ? ' · Prioritas ' + PRIO_LABEL[t.prio] : '')];
+    const baris = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Toolkit//Tugas//ID', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+        'BEGIN:VEVENT', 'UID:' + t.id + '@toolkit', 'DTSTAMP:' + icsUtc(sekarang), 'DTSTART:' + icsUtc(mulai), 'DTEND:' + icsUtc(akhir),
+        'SUMMARY:' + icsEscape(t.text), 'DESCRIPTION:' + icsEscape(desk.join('\n'))
+    ];
+    if (t.prio) baris.push('PRIORITY:' + { tinggi: 1, sedang: 5, rendah: 9 }[t.prio]);
+    baris.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEscape(t.text), 'TRIGGER:' + (ingat > 0 ? '-PT' + ingat + 'M' : 'PT0S'), 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR');
+    return baris.map(icsLipat).join('\r\n') + '\r\n';
+}
+function tugasKeKalender(id) {
+    const t = cariTugas(id);
+    if (!t) return;
+    const isi = buatIcs(t, Date.now());
+    if (!isi) { tugasPesan('Tenggat tugas ini tidak valid, jadi tidak bisa dibuat pengingat kalender.'); return; }
+    const slug = t.text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'pengingat';
+    const url = URL.createObjectURL(new Blob([isi], { type: 'text/calendar;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'tugas-' + slug + '.ics';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    tugasPesan('Berkas pengingat diunduh (tugas-' + slug + '.ics). Buka berkas itu dari Unduhan agar masuk ke aplikasi Kalender HP-mu.');
+}
+
+// ----- notifikasi saat aplikasi terbuka -----
+const KUNCI_NOTIF = 'tugas_notif';          // { kunci: waktu } tugas yang sudah diberi tahu (tidak ikut cadangan)
+function bacaNotifSudah() { try { const v = JSON.parse(localStorage.getItem(KUNCI_NOTIF)); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } }
+const kunciNotif = t => t.id + '|' + t.due + '|' + (t.ingat || 0);     // ganti tenggat/ingat -> kunci baru -> boleh diberi tahu lagi
+function waktuNotif(t) { const u = uraiDue(t.due); return u ? u.ms - (INGAT_OPSI.includes(t.ingat) ? t.ingat : 0) * 60000 : null; }
+
+function statusNotif() {
+    if (!('Notification' in window)) return 'tak-didukung';
+    return Notification.permission;       // default | granted | denied
+}
+function perbaruiStatusNotif() {
+    const el = $('notifStatus'), tb = $('notifTombol');
+    if (!el || !tb) return;
+    const st = statusNotif();
+    el.textContent = st === 'granted' ? '🔔 Notifikasi aktif (muncul saat Toolkit terbuka)' :
+        st === 'denied' ? '🔕 Notifikasi diblokir. Izinkan lewat pengaturan situs di browser.' :
+        st === 'tak-didukung' ? '🔕 Browser ini tidak mendukung notifikasi.' : '🔔 Notifikasi belum diaktifkan';
+    tb.classList.toggle('hidden', st === 'denied' || st === 'tak-didukung');
+    tb.textContent = st === 'granted' ? 'Coba' : 'Aktifkan';
+}
+async function tampilkanNotifikasi(judul, isi, tag) {
+    if (statusNotif() !== 'granted') return false;
+    const opsi = { body: isi, tag, icon: 'icon-192.png', badge: 'favicon-48.png', data: { url: 'index.html#tools/catatanTodo' } };
+    try {
+        const reg = ('serviceWorker' in navigator) ? await navigator.serviceWorker.getRegistration() : null;
+        if (reg) { await reg.showNotification(judul, opsi); return true; }
+    } catch (e) { /* coba cara lain */ }
+    try { new Notification(judul, opsi); return true; } catch (e) { return false; }
+}
+async function aktifkanNotif() {
+    if (statusNotif() === 'default') { try { await Notification.requestPermission(); } catch (e) { /* abaikan */ } }
+    perbaruiStatusNotif();
+    if (statusNotif() === 'granted') await tampilkanNotifikasi('Notifikasi Toolkit aktif', 'Pengingat tugas akan muncul di sini saat Toolkit terbuka.', 'toolkit-uji');
+}
+function tutupBannerTugas() { const el = $('tugasBanner'); if (el) { el.classList.add('hidden'); el.innerHTML = ''; } }
+function bukaTugasDariBanner() { tutupBannerTugas(); openTool('catatanTodo'); }
+function tampilBannerTugas(daftar) {
+    const el = $('tugasBanner');
+    if (!el) return;
+    const n = daftar.length;
+    el.innerHTML = '<span>⏰ <b>' + (n === 1 ? 'Tugas jatuh tempo' : n + ' tugas jatuh tempo') + ':</b> ' +
+        daftar.slice(0, 3).map(t => escapeHTML(t.text)).join(', ') + (n > 3 ? ' …' : '') + '</span>' +
+        '<span class="banner-aksi"><button type="button" class="tautan" onclick="bukaTugasDariBanner()">Buka</button>' +
+        '<button type="button" class="tautan" onclick="tutupBannerTugas()" aria-label="Tutup">✕</button></span>';
+    el.classList.remove('hidden');
+}
+// isi notifikasi: "hari ini 09.30", "besok 10.00", "9 Des 08.00 · terlambat" (terlambat hanya bila lewat > 5 menit dari batasnya)
+function teksTenggatNotif(t, now) {
+    const u = uraiDue(t.due);
+    if (!u) return '';
+    const sel = hariKe(u.ms) - hariKe(now);
+    const hari = sel === 0 ? 'hari ini' : sel === 1 ? 'besok' : tglPendek(u.ms, now);
+    return hari + (u.adaJam ? ' ' + jamTeks(u.ms) : '') + (now - u.batas > 5 * 60000 ? ' · terlambat' : '');
+}
+// Pemeriksaan dilakukan bergantian antar tab/jendela (Web Locks): tanpa ini dua tab bisa membaca daftar "sudah diberi tahu"
+// bersamaan, sama-sama memutuskan belum, lalu sama-sama memberi notifikasi (ganda).
+function cekTenggat() {
+    if (navigator.locks && navigator.locks.request) {
+        navigator.locks.request('toolkit-cek-tenggat', () => { cekTenggatInti(); }).catch(() => cekTenggatInti());
+    } else cekTenggatInti();
+}
+function cekTenggatInti() {
+    tasks = muatTugas();                          // data terbaru dari penyimpanan (tab lain mungkin sudah mengubahnya)
+    const now = Date.now(), sudah = bacaNotifSudah(), baru = [];
+    tasks.forEach(t => {
+        if (t.done || !t.due) return;
+        const w = waktuNotif(t);
+        if (w === null || now < w) return;
+        const k = kunciNotif(t);
+        if (sudah[k]) return;
+        sudah[k] = now; baru.push(t);
+    });
+    if (!baru.length) return;
+    const kadaluarsa = now - 45 * 86400000;                       // buang catatan lama berdasarkan UMUR (bukan isi daftar tugas milik tab ini:
+    Object.keys(sudah).forEach(k => { if (!(sudah[k] > kadaluarsa)) delete sudah[k]; });   // tab lain yang datanya basi tidak boleh menghapus catatan tab ini)
+    try { localStorage.setItem(KUNCI_NOTIF, JSON.stringify(sudah)); } catch (e) { /* abaikan */ }
+    tampilBannerTugas(baru);
+    const judul = baru.length === 1 ? baru[0].text : baru.length + ' tugas jatuh tempo';
+    const isi = baru.length === 1 ? 'Tenggat: ' + teksTenggatNotif(baru[0], now) :
+        baru.slice(0, 3).map(t => '• ' + t.text).join('\n') + (baru.length > 3 ? '\n…' : '');
+    tampilkanNotifikasi(judul, isi, 'toolkit-tugas-' + now);
+}
+
+tasks = muatTugas();
+// tab/jendela lain mengubah tugas (mis. aplikasi terpasang + tab browser): segarkan daftar di sini
+window.addEventListener('storage', e => { if (e.key === 'tasks' || e.key === null) { tasks = muatTugas(); showTasks(); } });
+setInterval(() => cekTenggat(), 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { cekTenggat(); showTasks(); } });
+setTimeout(() => { muatTampilanTugas(); perbaruiStatusNotif(); showTasks(); cekTenggat(); }, 0);
+
+// ==========================================================================
+// CATATAN: banyak catatan berjudul + pencarian
+// Disimpan di 'catatan_v2'. Catatan panjang versi lama ('note') dipindahkan otomatis sekali
+// menjadi "Catatan lama" (data lama tidak dihapus).
+// ==========================================================================
+const MAKS_CATATAN = 500, MAKS_JUDUL = 100, MAKS_ISI = 50000;
+let catatan = [];                 // semua catatan
+let catatanAktif = null;          // catatan yang sedang dibuka di editor
+let catatanAktifBaru = false;     // true = catatan baru yang belum terisi (belum masuk daftar)
+let catatanTimer = null;
+let catatanTerhapus = null, catatanTimerUrungkan = null;
+
+const idCatatan = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+function rapikanCatatan(n) {
+    const sekarang = Date.now();
+    return {
+        id: String(n.id).slice(0, 40),
+        judul: String(n.judul == null ? '' : n.judul).slice(0, MAKS_JUDUL),
+        isi: String(n.isi == null ? '' : n.isi).slice(0, MAKS_ISI),
+        dibuat: Number.isFinite(n.dibuat) ? n.dibuat : sekarang,
+        diubah: Number.isFinite(n.diubah) ? n.diubah : sekarang,
+        sematkan: n.sematkan === true
+    };
+}
+
+function pesanCatatan(teks, galat) {
+    const st = $('catatanStatus');
+    if (!st) return;
+    st.textContent = teks;
+    st.classList.toggle('galat-teks', !!galat);
+}
+
+function simpanCatatan() {
+    const ok = simpanKunci('catatan_v2', JSON.stringify(catatan));
+    pesanCatatan(ok ? '' : 'Penyimpanan penuh atau diblokir: perubahan terakhir mungkin belum tersimpan.', !ok);
+    return ok;
+}
+
+function muatCatatan() {
+    const mentah = bacaKunci('catatan_v2');
+    if (mentah !== null) {
+        try {
+            const a = JSON.parse(mentah);
+            if (Array.isArray(a)) {
+                const lihat = new Set();
+                catatan = a.filter(n => n && typeof n === 'object' && typeof n.id === 'string' && n.id).map(rapikanCatatan).slice(0, MAKS_CATATAN);
+                catatan.forEach(n => { if (lihat.has(n.id)) n.id = idCatatan(); lihat.add(n.id); });   // id kembar -> id baru
+                return;
             }
-        };
+        } catch (e) { /* rusak: lanjut ke bawah */ }
+        simpanKunci('catatan_v2_rusak', mentah);           // simpan salinan data rusak supaya tidak hilang diam-diam
+    }
+    catatan = [];
+    const lama = bacaKunci('note');                        // pindahkan catatan panjang lama (sekali)
+    if (lama && lama.trim()) {
+        const t = Date.now();
+        catatan.push({ id: idCatatan(), judul: 'Catatan lama', isi: lama.slice(0, MAKS_ISI), dibuat: t, diubah: t, sematkan: false });
+        simpanCatatan();
     }
 }
 
-function clearNote() {
-    const noteArea = document.getElementById('noteArea');
-    if(noteArea && confirm('Hapus semua catatan?')) {
-        noteArea.value = '';
-        localStorage.removeItem('note');
+// buang edit yang tertunda (dipakai setelah pemulihan, supaya tidak menimpa data yang baru dipulihkan)
+function segarkanCatatan(dariPemulihan) {
+    if (dariPemulihan) { clearTimeout(catatanTimer); catatanTimer = null; }
+    else simpanEditor();
+    catatanAktif = null; catatanAktifBaru = false;
+    muatCatatan();
+    if ($('catatanEditor')) { tampilEditor(false); tampilCatatan(); }
+}
+
+// ----- tampilan daftar -----
+const kataCari = () => (($('catatanCari') && $('catatanCari').value) || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+function sorot(teks, kata) {
+    if (!kata.length) return escapeHTML(teks);
+    const re = new RegExp('(' + kata.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+    return teks.split(re).map((b, i) => i % 2 ? '<mark>' + escapeHTML(b) + '</mark>' : escapeHTML(b)).join('');
+}
+
+function cuplikanCatatan(isi, kata) {
+    const rata = isi.replace(/\s+/g, ' ').trim();
+    if (!rata) return '(kosong)';
+    let mulai = 0;
+    if (kata.length) {
+        const low = rata.toLowerCase();
+        const pos = kata.map(k => low.indexOf(k)).filter(p => p >= 0);
+        if (pos.length) mulai = Math.max(0, Math.min.apply(null, pos) - 30);
+    }
+    return (mulai > 0 ? '…' : '') + rata.slice(mulai, mulai + 110) + (mulai + 110 < rata.length ? '…' : '');
+}
+
+const judulTampil = n => n.judul.trim() || n.isi.trim().split('\n')[0].slice(0, 40) || '(Tanpa judul)';
+const tglCatatan = ms => new Date(ms).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const urutCatatan = () => catatan.slice().sort((a, b) => (b.sematkan - a.sematkan) || (b.diubah - a.diubah));
+
+function tampilCatatan() {
+    const el = $('catatanDaftar');
+    if (!el) return;
+    const kata = kataCari();
+    const daftar = urutCatatan().filter(n => !kata.length || kata.every(k => (n.judul + ' ' + n.isi).toLowerCase().includes(k)));
+    $('catatanJumlah').textContent = catatan.length === 0 ? '' : (kata.length ? daftar.length + ' dari ' + catatan.length : catatan.length + ' catatan');
+    if (catatan.length === 0) { el.innerHTML = '<p class="kosong-catatan">Belum ada catatan. Ketuk "+ Baru" untuk mulai.</p>'; return; }
+    if (daftar.length === 0) { el.innerHTML = '<p class="kosong-catatan">Tidak ada catatan yang cocok.</p>'; return; }
+    el.innerHTML = daftar.map(n =>
+        '<button type="button" class="catatan-kartu" data-id="' + escapeHTML(n.id) + '" onclick="bukaCatatan(this.dataset.id)">' +
+        '<span class="ck-judul">' + (n.sematkan ? '📌 ' : '') + sorot(judulTampil(n), kata) + '</span>' +
+        '<span class="ck-cuplikan">' + sorot(cuplikanCatatan(n.isi, kata), kata) + '</span>' +
+        '<span class="ck-tgl">' + tglCatatan(n.diubah) + '</span></button>').join('');
+}
+
+// ----- editor -----
+function tampilEditor(tampil) {
+    $('catatanEditor').classList.toggle('hidden', !tampil);
+    $('catatanDaftarView').classList.toggle('hidden', tampil);
+}
+function isiEditor() {
+    $('catatanJudul').value = catatanAktif.judul;
+    $('catatanIsi').value = catatanAktif.isi;
+    $('catatanSemat').textContent = catatanAktif.sematkan ? '📌 Lepas' : '📌 Semat';
+    $('catatanSimpan').textContent = '';
+}
+function catatanBaru() {
+    if (catatan.length >= MAKS_CATATAN) { pesanCatatan('Batas ' + MAKS_CATATAN + ' catatan tercapai. Hapus beberapa catatan dulu.', true); return; }
+    const t = Date.now();
+    catatanAktif = { id: idCatatan(), judul: '', isi: '', dibuat: t, diubah: t, sematkan: false };
+    catatanAktifBaru = true;
+    isiEditor(); tampilEditor(true);
+    $('catatanJudul').focus();
+}
+function bukaCatatan(id) {
+    const n = catatan.find(x => x.id === id);
+    if (!n) return;
+    catatanAktif = n; catatanAktifBaru = false;
+    isiEditor(); tampilEditor(true);
+}
+function catatanUbah() {
+    if (!catatanAktif) return;
+    clearTimeout(catatanTimer);
+    catatanTimer = setTimeout(simpanEditor, 350);        // simpan otomatis setelah berhenti mengetik
+}
+function simpanEditor() {
+    clearTimeout(catatanTimer); catatanTimer = null;
+    if (!catatanAktif || !$('catatanJudul')) return;
+    const judul = $('catatanJudul').value.slice(0, MAKS_JUDUL), isi = $('catatanIsi').value.slice(0, MAKS_ISI);
+    if (judul === catatanAktif.judul && isi === catatanAktif.isi) return;      // tidak ada perubahan: tanggal tidak berubah
+    catatanAktif.judul = judul; catatanAktif.isi = isi; catatanAktif.diubah = Date.now();
+    if (catatanAktifBaru) {
+        if (!judul.trim() && !isi.trim()) return;        // catatan baru yang masih kosong tidak disimpan
+        catatan.push(catatanAktif); catatanAktifBaru = false;
+    }
+    if (simpanCatatan()) {
+        const s = $('catatanSimpan');
+        s.textContent = 'tersimpan ✓';
+        clearTimeout(s._t);
+        s._t = setTimeout(() => { s.textContent = ''; }, 1400);
     }
 }
+function tutupEditor() {
+    simpanEditor();
+    catatanAktif = null; catatanAktifBaru = false;
+    tampilEditor(false); tampilCatatan();
+}
+function catatanSematkan() {
+    if (!catatanAktif) return;
+    simpanEditor();
+    if (catatanAktifBaru) return;                        // belum ada isi: belum bisa disematkan
+    catatanAktif.sematkan = !catatanAktif.sematkan;
+    simpanCatatan();
+    $('catatanSemat').textContent = catatanAktif.sematkan ? '📌 Lepas' : '📌 Semat';
+}
+async function catatanSalin(tombol) {
+    if (!catatanAktif) return;
+    const teks = [$('catatanJudul').value, $('catatanIsi').value].filter(x => x.trim()).join('\n\n');
+    let ok = false;
+    try { await navigator.clipboard.writeText(teks); ok = true; }
+    catch (e) {
+        try { const ta = document.createElement('textarea'); ta.value = teks; ta.style.cssText = 'position:fixed;opacity:0;top:0'; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch (e2) { ok = false; }
+    }
+    if (tombol.dataset.lama === undefined) tombol.dataset.lama = tombol.textContent;
+    tombol.textContent = ok ? 'Tersalin ✓' : 'Gagal menyalin';
+    clearTimeout(tombol._t);
+    tombol._t = setTimeout(() => { tombol.textContent = tombol.dataset.lama; }, 1400);
+}
+function catatanHapus() {
+    if (!catatanAktif) return;
+    clearTimeout(catatanTimer); catatanTimer = null;
+    if (!catatanAktifBaru) {
+        const i = catatan.indexOf(catatanAktif);
+        if (i >= 0) {
+            catatanTerhapus = { nota: catatanAktif, index: i };
+            catatan.splice(i, 1);
+            simpanCatatan();
+            $('catatanUrungkan').classList.remove('hidden');
+            clearTimeout(catatanTimerUrungkan);
+            catatanTimerUrungkan = setTimeout(() => { catatanTerhapus = null; $('catatanUrungkan').classList.add('hidden'); }, 8000);
+        }
+    }
+    catatanAktif = null; catatanAktifBaru = false;
+    tampilEditor(false); tampilCatatan();
+}
+function catatanUrungkanHapus() {
+    if (!catatanTerhapus) return;
+    const { nota, index } = catatanTerhapus;
+    catatanTerhapus = null;
+    clearTimeout(catatanTimerUrungkan);
+    $('catatanUrungkan').classList.add('hidden');
+    if (catatan.length >= MAKS_CATATAN) { pesanCatatan('Batas ' + MAKS_CATATAN + ' catatan tercapai, catatan tidak bisa dikembalikan.', true); return; }
+    catatan.splice(Math.min(index, catatan.length), 0, nota);
+    simpanCatatan(); tampilCatatan();
+}
+// catatan panjang dari cadangan versi lama (satu catatan) dijadikan satu catatan baru
+function tambahCatatanDariCadangan(isi) {
+    muatCatatan();
+    if (!isi || !isi.trim() || catatan.some(n => n.isi === isi) || catatan.length >= MAKS_CATATAN) return;
+    const t = Date.now();
+    catatan.push({ id: idCatatan(), judul: 'Catatan dari cadangan', isi: isi.slice(0, MAKS_ISI), dibuat: t, diubah: t, sematkan: false });
+    simpanCatatan();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) simpanEditor(); });
+window.addEventListener('pagehide', () => simpanEditor());
 
 // SUHU
 function konversiSuhu() {
@@ -1083,7 +1588,7 @@ async function perbaruiAplikasi() {
 // Semua data tersimpan di browser HP ini saja (localStorage). Satu berkas JSON melindunginya
 // kalau data situs terhapus atau HP diganti. Berkas diperiksa dulu sebelum menimpa apa pun.
 // ==========================================================================
-const KUNCI_CADANGAN = ['tasks', 'note', 'calcHistory', 'theme', 'catur_save_v1', 'catur_anim'];
+const KUNCI_CADANGAN = ['tasks', 'note', 'catatan_v2', 'calcHistory', 'theme', 'catur_save_v1', 'catur_anim'];
 const MAKS_BERKAS_CADANGAN = 3 * 1024 * 1024;
 let cadanganMenunggu = null;      // hasil pemeriksaan yang menunggu konfirmasi
 let sebelumPemulihan = null;      // salinan data sebelum dipulihkan, untuk "Urungkan"
@@ -1103,9 +1608,22 @@ function daftarAman(s, maksItem, ubah) {
     return JSON.stringify(out);
 }
 const VALIDASI_CADANGAN = {
-    tasks: s => daftarAman(s, 2000, t => (t && typeof t.text === 'string' && t.text.length <= 500) ? { text: t.text, done: t.done === true } : undefined),
+    tasks: s => daftarAman(s, MAKS_TUGAS, t => (t && typeof t.text === 'string' && t.text.length <= MAKS_TEKS_TUGAS) ? bersihTugas(t) : undefined),
     calcHistory: s => daftarAman(s, 2000, x => (typeof x === 'string' && x.length <= 500) ? x : undefined),
     note: s => s.length <= 200000 ? s : null,
+    catatan_v2: s => {
+        let a; try { a = JSON.parse(s); } catch (e) { return null; }
+        if (!Array.isArray(a) || a.length > MAKS_CATATAN) return null;
+        const ids = new Set(), out = [];
+        for (const n of a) {
+            if (!n || typeof n !== 'object' || typeof n.id !== 'string' || !/^[\w-]{1,40}$/.test(n.id) ||
+                typeof n.isi !== 'string' || n.isi.length > MAKS_ISI || (n.judul != null && (typeof n.judul !== 'string' || n.judul.length > MAKS_JUDUL))) return null;
+            const id = ids.has(n.id) ? idCatatan() : n.id;
+            ids.add(id);
+            out.push({ id, judul: n.judul || '', isi: n.isi, dibuat: Number.isFinite(n.dibuat) ? n.dibuat : Date.now(), diubah: Number.isFinite(n.diubah) ? n.diubah : Date.now(), sematkan: n.sematkan === true });
+        }
+        return JSON.stringify(out);
+    },
     theme: s => (s === 'dark' || s === 'light') ? s : null,
     catur_anim: s => (s === 'on' || s === 'off') ? s : null,
     catur_save_v1: s => {
@@ -1122,7 +1640,8 @@ const VALIDASI_CADANGAN = {
 function fraseKunci(k, v) {
     try {
         if (k === 'tasks') return JSON.parse(v).length + ' tugas';
-        if (k === 'note') return v.trim() ? 'catatan panjang' : 'catatan kosong';
+        if (k === 'note') return v.trim() ? 'catatan panjang (versi lama)' : 'catatan kosong';
+        if (k === 'catatan_v2') return JSON.parse(v).length + ' catatan';
         if (k === 'calcHistory') return JSON.parse(v).length + ' riwayat hitung';
         if (k === 'catur_save_v1') return 'game catur ' + JSON.parse(v).history.length + ' langkah';
         if (k === 'theme') return 'tema ' + (v === 'dark' ? 'gelap' : 'terang');
@@ -1209,10 +1728,10 @@ function batalkanCadangan(diam) {
 }
 
 function segarkanSetelahPemulihan() {
-    tasks = bacaDaftar('tasks').filter(t => t && typeof t.text === 'string');
+    tasks = muatTugas();
     historyList = bacaDaftar('calcHistory');
     showTasks();
-    loadNote();
+    segarkanCatatan(true);
     const dark = bacaKunci('theme') === 'dark';
     const btn = document.getElementById('themeBtn');
     if (dark) { document.body.setAttribute('data-theme', 'dark'); if (btn) btn.innerText = '☀️ Light Mode'; }
@@ -1225,6 +1744,11 @@ function terapkanCadangan() {
     const bersih = cadanganMenunggu.bersih, gagal = [];
     sebelumPemulihan = {};
     Object.keys(bersih).forEach(k => { sebelumPemulihan[k] = bacaKunci(k); if (!simpanKunci(k, bersih[k])) gagal.push(k); });
+    // cadangan versi lama hanya berisi satu catatan panjang: jadikan satu catatan baru (tanpa menghapus catatan yang ada)
+    if ('note' in bersih && !('catatan_v2' in bersih)) {
+        if (!('catatan_v2' in sebelumPemulihan)) sebelumPemulihan.catatan_v2 = bacaKunci('catatan_v2');
+        tambahCatatanDariCadangan(bersih.note);
+    }
     const ringkas = Object.keys(bersih).map(k => fraseKunci(k, bersih[k])).join(', ');
     batalkanCadangan(true);
     segarkanSetelahPemulihan();
